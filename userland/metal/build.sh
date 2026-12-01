@@ -13,9 +13,8 @@
 #   libvulkan_freedreno.dylib   Mesa's Turnip (external/mesa-droidvm cecc0e9 + Droid-VM-UniXNU patches/mesa, the list of
 #                               scripts/data/adreno-compiler-inputs.json, + this folder's trace-turnip-init.patch,
 #                               turnip-idle-bo-cache.patch, turnip-submit-split.patch,
-#                               turnip-clear-unused-sp-xs-bases.patch, turnip-a8xx-no-fs-tex-prefetch.patch,
-#                               turnip-a8xx-bindless-invalidate.patch, turnip-gmem-mutable-swap.patch and
-#                               turnip-darwin-lazy-mappable-and-ro.patch) with the darwin virtio-gpu backend, a Mach-O dylib
+#                               turnip-clear-unused-sp-xs-bases.patch, turnip-a8xx-no-fs-tex-prefetch.patch, turnip-gmem-mutable-swap.patch, turnip-a830-double-pvtmem.patch,
+#                               turnip-descriptor-set-align.patch and turnip-a8xx-bindless-invalidate.patch, turnip-darwin-lazy-mappable-and-ro.patch) with the darwin virtio-gpu backend, a Mach-O dylib
 #   libadreno_metal_bridge.a    metal2vulkan (external/metal2vulkan 624bab3 + NativeMetal bridge/patches + Droid-VM-UniXNU
 #                               patches/metal2vulkan + this folder's m2v-spare-command-pools.patch, m2v-idle-memory.patch and m2v-compile-deadline.patch) behind
 #                               NativeMetal's C ABI; Rust, arm64e-apple-ios, std from source
@@ -118,6 +117,8 @@ stage() {
   cp "$HERE/turnip-a8xx-no-fs-tex-prefetch.patch" "$R/patches/mesa/"
   cp "$HERE/turnip-a8xx-bindless-invalidate.patch" "$R/patches/mesa/"
   cp "$HERE/turnip-gmem-mutable-swap.patch" "$R/patches/mesa/"
+  cp "$HERE/turnip-a830-double-pvtmem.patch" "$R/patches/mesa/"
+  cp "$HERE/turnip-descriptor-set-align.patch" "$R/patches/mesa/"
   cp "$HERE/turnip-darwin-lazy-mappable-and-ro.patch" "$R/patches/mesa/"
   cp "$HERE/trace-metal-vulkan-init.patch" "$R/patches/metal2vulkan/"
   cp "$HERE/trace-metal-surfaces.patch" "$R/patches/"
@@ -151,6 +152,11 @@ stage() {
   #   turnip-a8xx-bindless-invalidate.patch  A8XX only: emit SP_{GFX,CS}_BINDLESS_INVALIDATE on descriptor bind / init / r3d
   #   turnip-gmem-mutable-swap.patch     GMEM mutable-view swap fixup, unpadded linear attachment load/store, lazy-BO GMEM
   #                                      preference (needed for TU_DEBUG=nocb)
+  #   turnip-a830-double-pvtmem.patch    Mesa 791d6d0f (QCTDD10982019, a8xx gen1 = Adreno 830): per-wave private memory
+  #                                      doubled per SP, or the waves overwrite each other's spills and local arrays
+  #   turnip-descriptor-set-align.patch  Mesa cd38201d: descriptor sets 64-byte aligned, also after vkResetDescriptorPool
+  #   turnip-a8xx-bindless-invalidate.patch  upstream dd438690 (issue #109, A8XX only): SP_{GFX,CS}_BINDLESS_INVALIDATE where A8xx
+  #                                      dropped SP_UPDATE_CNTL.*_BINDLESS (descriptor binds, tu_init_hw, r3d): stale descriptors
   #   turnip-darwin-lazy-mappable-and-ro.patch  lazy BLOB_FLAG_MAPPABLE on BoAlloc + "map"/"idl"/"act" GEM_SET_NAME hints
   #                                      and MSM_BO_GPU_READONLY propagation (no-op on drm2kgsl; cuts kgsl-svm sync copies)
   # The list and every patch in it are remembered (a checksum in build/mesa-patches.stamp, as the translator's in
@@ -166,7 +172,7 @@ stage() {
     mpatches+=("$R/$("$ONEIOS_TOOL" json get "$pins" "patches.$i")")
     i=$((i + 1))
   done
-  for p in trace-turnip-init turnip-idle-bo-cache turnip-submit-split turnip-clear-unused-sp-xs-bases turnip-a8xx-no-fs-tex-prefetch turnip-a8xx-bindless-invalidate turnip-gmem-mutable-swap turnip-darwin-lazy-mappable-and-ro; do
+  for p in trace-turnip-init turnip-idle-bo-cache turnip-submit-split turnip-clear-unused-sp-xs-bases turnip-a8xx-no-fs-tex-prefetch turnip-a8xx-bindless-invalidate turnip-gmem-mutable-swap turnip-a830-double-pvtmem turnip-descriptor-set-align turnip-darwin-lazy-mappable-and-ro; do
     mpatches+=("$R/patches/mesa/$p.patch")
   done
   mwant=$(cat "$pins" "${mpatches[@]}" | cksum)

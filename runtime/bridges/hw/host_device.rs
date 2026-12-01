@@ -128,7 +128,114 @@ static TABLE: [HostDevice; 9] = [
     // the SoC rule stayed under them in sessions 3-7; the levels came from the case, as on the S24. The SoC rule takes no
     // step (only the case and the cell do): this changes what iOS is told, not what xnuhost runs.
     // Not set: the backlight (panel0-backlight max 12750 [F], One UI's manual top not measured on this phone: the S26's
-    // 2300 is not assumed).
+    // 2300 is not assumed), the panel (1440x3120 command mode [F]: the display helper's report gives it).
+    // Not encoder=auto [F] (SM-S938B S938BXXUDDZJB, runtime 0.1.53-s25u.1, 2026-11-29 16:37): the MediaCodec helper hung
+    // twice in an open (`did not answer an open in 2500 ms (state S, waiting in futex_wait_queue)`, HEVC 512x512 and
+    // 96x196), each a 2.5 s stall of the asking app, and the session's decodes ended with 34 errors; `encoder=auto` in
+    // xnuhost.conf still turns it on.
+    // Not boot-args-add=oneios-sysmem=1 [F] (runtime 0.1.53-s25u.2, 17:22): it reached the boot args and the glitches on
+    // the lock screen's clock, Home Screen icons and while scrolling stayed: Turnip's GMEM path is not their cause.
+    // Photos of that session: block noise inside the lock screen's glass clock digits; the Home Screen icons' foreground
+    // glyphs missing (Phone, Messages, Mail) or drawn as spikes from the centre (Clock, Safari's needle), backgrounds
+    // intact: geometry and cross-process surfaces, not ASTC images (astc stays at its default).
+    // Not the per-wave private memory alone [F] (runtime 0.1.53-s25u.5, 18:04, the patched Turnip loaded): the same
+    // glitches, the same in every frame of a video (computed wrong the same way each time, not a race).
+    // Not Turnip's UBWC or LRZ [F] (0.1.53-s25u.6, 20:44: sheng-tu-debug=nocb,noubwc,nolrz reached the boot args, the
+    // same glitches). With GMEM (oneios-sysmem=1) ruled out too, the row sets nothing for them: the next suspect is the
+    // Metal bridge (metal2vulkan-rt; the S24 Ultra had transition glitches with the rt add-on and none with 624bab3's).
+    // [F] 0.1.53-s25u.7 (624bab3 add-on, 2026-11-30 07:12): most glitches gone, as the S24 Ultra's were.
+    // hz=60 [F for the heat, not proven for the stutter] (the same session): the helper reported the panel at
+    // 1080x2340, 120 Hz, and at 120 Hz the case reached 48-49.6 C, the SoC 104 C, the host CPU 520-676 %, with
+    // backboardd's flush-to-next-submission at 100-235 ms (p95), up to 490 ms. 60 Hz halves the frames composed and
+    // copied; width and height still come from the panel (Config::display_mode); hz=120 in xnuhost.conf brings it back.
+    // oneios-icons-generation=3 (0.1.53-s25u.12, back on metal2vulkan-rt with Mesa cd38201d and upstream 184908ec): the
+    // store 2 holds 624bab3's icons; 3 makes rt draw them again, so the Phone, Safari and Clock glyphs show rt's state.
+    // oneios-disable-jobs-add=... [not booted] (hosted 0116): jobs that used CPU in the S25 Ultra's sessions for what
+    // cannot work or is not used here: mediaanalysisd (photo analysis, 45 % of a CPU on average, 69 % at most),
+    // intelligenceflowd (Apple Intelligence, up to 22 %), PerfPowerServices (energy telemetry, up to 20 %; the daemon
+    // policy's group bringup-26). Not modelcatalogd or intelligenceplatformd: the keyboard's processes reach them
+    // (docs/newtodo.md 12). Lost: Photos' search by content.
+    // oneios-icons-generation=6 (0.1.53-s25u.21 and .22): the store 5 was drawn by rt in the .19 session (2026-11-30
+    // 22:14), whose glitches stayed with the bindless patch; .22 carries the 624bab3 add-on, so the store is drawn
+    // again by whichever add-on the runtime holds.
+    // oneios-icons-generation=5 (0.1.53-s25u.19 and .20): both Metal add-ons carry upstream dd438690's Turnip patch
+    // (turnip-a8xx-bindless-invalidate.patch: the Adreno 830 never invalidated its bindless descriptor caches at a
+    // descriptor bind, stale texture/UBO descriptors: the scrambled icon glyphs and text [I: upstream's reading of
+    // issue #109, not booted here]); the store is drawn again with it.
+    // oneios-icons-generation=4 (0.1.53-s25u.13): rt's glitches came back with both fixes (2026-11-30 10:47), so the
+    // runtime carries the 624bab3 add-on again and the store is drawn again by it.
+    // boot-args-add=oneios-icons-generation=2 [F] (0.1.53-s25u.9, 2026-11-30 08:03): `oneios-icons: the drawn-icon store
+    // has generation 1: kept`, 270 icons written 53842 s before, in the rt add-on's sessions; the Phone, Safari and Music
+    // glyphs stayed wrong with 624bab3, which no icon process refused anything of. Hosted 0036 empties the store once
+    // when the generation changes (raise it only when what draws icons changes: about 500 icons cost minutes).
+    // ONEIOS_CAMERA=0 [F] (the same session): no camera works here (624bab3 refuses CMCapture's compute pipelines,
+    // `Unsupported { feature: Imageblocks }`) while cameracaptured used about 90 % of a CPU (10k fills and unmaps a
+    // second in its oneios-top line). Without the camera bridge nothing publishes a camera and cameracaptured idles
+    // (userland/config/daemons.toml [idle]). Drop it with the camera work.
+    // oneios-malloc-reclaim=backboardd,SpringBoard [not booted] (hosted 0115, kernel/patches/oneios-hosted/README.md
+    // "0115"): libmalloc's deferred reclamation for the two processes that gave the most madvise calls (backboardd
+    // about 58,000 per 30 s at 65 us, 0.1.53-s25u.9). Needs a kernel with 0115; an older kernel ignores the word.
+    // No wifi=cell since 0.1.53-s25u.23 [F] (0.1.53-s25u.19 and .22, 2026-11-30 22:14 and 22:57): One UI's Wi-Fi is
+    // down in a session (`wifi: supplicant: it had no wlan0` in every wifi=auto session: the switch stopped the framework
+    // and the supplicant dropped the interface), so the tap's route to wlan0 led nowhere: every DNS query routed through
+    // it came back unreachable, and the bridge's own DNS relay got no answer from the gateway, 8.8.8.8 or 1.1.1.1 (593
+    // asked, 0 answered). wifi=auto (the default) gives iOS the phone's Wi-Fi chip, which carried data in
+    // 0.1.53-s25u.7 (`wifi: DHCP: ACK of 192.168.1.216 from 192.168.1.254`, megabytes a minute both ways).
+    // Before: wifi=cell [not booted] (the owner, 2026-11-30: mobile data): iOS gets a made-up joined network ("OneiOS uplink")
+    // whose frames go to a tap NATed by bin/oneios-net.sh onto the phone's default network, Wi-Fi or mobile data
+    // (bridges/wifi/cell.rs; DNS 8.8.8.8 and 1.1.1.1). No password is typed in iOS (its keyboard froze on the Wi-Fi
+    // password). Whether One UI's mobile data stays up with its framework stopped is not known: the session's
+    // `oneios-net: up: oneios0 ... -> IFACE` line names the uplink, `no uplink` says there is none. wifi=auto in
+    // xnuhost.conf gives iOS the phone's Wi-Fi chip again (config.rs: wifi is a host default since this row).
+    // width=832 height=1802 scale=2 [not booted] (2026-11-30): the guest frame 832x1802 @2x, 416x901 points (an iPhone
+    // Plus's width), which the display helper scales to the 1080x2340 panel, as the galaxy-a56 row's 720x1560 @2x is.
+    // Two faults of the panel-sized 1080x2340 @3x frame (360x780 points, narrower than any iPhone iOS 27 lays out for):
+    // the status bar showed no time in any session (the Dynamic Island's left side has no room for it [I]), and
+    // backboardd spent 10-15 ms of a 16.7 ms frame with the 624bab3 add-on: this frame has 1.50 M pixels against 2.53 M
+    // (41 % fewer to compose and blur). The cost: a softer picture (1.30x scaled up). xnuhost.conf width=1080
+    // height=2340 scale=3 gives the panel-sized frame back.
+    // No ram-tasks-awake=300 since 0.1.54-s25u.6 [F] (.5, 2026-12-01 12:15): the guest at 5120 MiB kept 800-1000 MiB
+    // available (near the warning level), with the compressor 400-500 MiB apart and 180,000-436,000 refmod and
+    // 168,000-390,000 page_protect flushes per 30 s (each a host unmap); One UI still swapped in the first 90 s
+    // (20,000-29,000 pages, as with 5632 MiB) and had 1.9-2.4 GiB available after. Before:
+    // ram-tasks-awake=300 [not booted] (0.1.53-s25u.28): ram=auto keeps 300 x 4 MiB + 100 x 1 MiB (1300 MiB) for the tasks'
+    // host memory instead of 850. In .25 and .27 the guest got 5632-5888 MiB, the tasks then took about 1.46 GiB (page
+    // tables 714 MiB, slab +800), host MemAvailable fell to 1437-1490 MiB and One UI swapped (up to 21,000 pages out in
+    // 30 s, the host CPU at 740 %, 400 % of it in its kernel) while the pinned vCPUs waited for their cores 8-12 % of the
+    // time: the guest is about 450 MiB smaller (iOS's own available memory was 1.3-4.6 GiB there).
+    // oneios-fault-around=8 [not booted on this phone] (hosted 0046 and 0050, in this kernel; 0.1.55-s25u.1): after a fill
+    // the valid pages of its 8-page window are mapped too (once per window until its next flush), one joined mmap. In
+    // .7 1.1-1.7 million of the 1.9-2.8 million faults per 30 s were fills (valid in the guest, missing in the host),
+    // each a trap and two hand-offs, with every vCPU waiting for its core 15-18 % of the time.
+    // sensors-hz=25 [not booted here] (upstream 3e70d216's key, the Mi A3's value): half the motion HID reports
+    // backboardd takes whether or not a client asked (150 a second at 50 Hz); the orientation is computed per frame.
+    // ONEIOS_CPU_ALL_P=1 [not booted] (0.1.54-s25u.7): no Oryon core lent as E (CpuPlan::make_with): eight P vCPUs, the
+    // prime cores first. In .6 the guest's woken threads waited 140-630 ms (max) for their IPI and 20,000-28,000
+    // preemptions per 30 s were not made for threads spilled between the lent E cores (as fast as four of the P ones)
+    // and P; the UI had 6 of the 8 vCPUs. [I: that iOS 27 boots and schedules well with no E cluster; xnuhost.conf
+    // can not unset an environment default: the earlier package is the way back.]
+    // ONEIOS_CPU_PIN_CORE_CTL=1 [F] (0.1.54-s25u.2): upstream's core_ctl rule (cluster masks where Qualcomm core_ctl
+    // may isolate idle cores) took the pins off this phone in 0.1.54-s25u.1: irq time 98 % of the host, system calls 3-8
+    // times as long, the stutter and glitches back. The pins held here in every session before (cpu2 on host CPU 6).
+    // oneios-reusable-keep=1 [not booted] (hosted 0118, 0.1.54-s25u.5; needs that kernel): 0114's count in .4 gave
+    // MADV_FREE_REUSABLE as 98 % of madvise (55,000-266,000 per 30 s, every process); each was a host unmap and a refault.
+    // Reusable pages now keep their mappings and modified bits (compressed, never discarded, under pressure).
+    // Before: oneios-cpu-diag=1 [a lasting count, 0.1.54-s25u.4, off again in .5] (hosted 0114, in this kernel): madvise by advice and by process in
+    // each oneios-perf report (`oneios-cpu-diag: madvise by advice: 5: N ...`). backboardd made 18,000-45,000 madvise per
+    // 30 s at 39-54 us with 0115's deferred reclaim on; libmalloc-812 calls MADV_ZERO (calloc on a reused chunk) or
+    // MADV_FREE_REUSABLE, and only the second unmaps host pages here: the count says which one to fix. Off again after.
+    // No gpu-level=hold since 0.1.54-s25u.3 [F] (the owner: too hot; .27 with it: "not much changed"): it held the GPU at
+    // its top 150 ms after every frame, so an animated wallpaper's 10 frames a second (backboardd every 100 ms at rest,
+    // .22-.27) kept the GPU at 1200 MHz the whole session; the deadline level (the default) is back. Before:
+    // gpu-level=hold [not booted] (0.1.53-s25u.26): every render-server frame at the GPU's top level. With the deadline
+    // level (the default) the .25 session stepped down and up 3-9 times in 10 s and left 6-20 frames over budget (the
+    // governor's clock measured 1.2-5.6 times slower than the top), each a visible stutter [I]; a frame takes 1.5-7 ms
+    // at the top. Not ONEIOS_WIFI_CELL_IF_NO_WIFI=1 (the owner, 2026-12-01: iOS keeps the Wi-Fi chip and its list of
+    // networks in every session; session/bridges.rs keeps the switch for xnuhost.conf's environment).
+    // width=880 height=1912 scale=2 [not booted] (0.1.53-s25u.23): 440x956 points, the iPhone Pro Max's own point size (the
+    // image's artwork subtype 2868: its status bar, Dynamic Island and layouts are made for it), since the status bar
+    // still showed no time at 416x901 (the owner, 0.1.53-s25u.22). [I: exact points are the cause, not proven.] 1.68 M
+    // pixels (12 % more than 832x1802); the panel's aspect almost the same (1.227x scaled up).
     HostDevice {
         name: "galaxy-s25-ultra",
         label: "Galaxy S25 Ultra (SM-S938, SM8750)",
@@ -136,13 +243,8 @@ static TABLE: [HostDevice; 9] = [
         devices: &["pa3q"],
         socs: &["SM8750"],
         platforms: &["sun"],
-        config: &[
-            "panel-fallback=1440x3120@120",
-            "boot-args-add=oneios-hid-buttons-builtin=1 oneios-button-haptics=1",
-            "pen=auto",
-            "encoder=auto",
-        ],
-        env: &["ONEIOS_THERMAL_SOC_TRIPS=1", "ONEIOS_THERMAL_SOC_SAMPLES=3"],
+        config: &["width=880", "height=1912", "scale=2", "hz=60", "boot-args-add=oneios-icons-generation=6 oneios-reusable-keep=1 oneios-fault-around=8 oneios-malloc-reclaim=backboardd,SpringBoard oneios-disable-jobs-add=com.apple.mediaanalysisd,com.apple.mediaanalysisd.service,com.apple.intelligenceflowd,com.apple.PerfPowerServices", "sensors-hz=25"],
+        env: &["ONEIOS_THERMAL_SOC_TRIPS=1", "ONEIOS_THERMAL_SOC_SAMPLES=3", "ONEIOS_CAMERA=0", "ONEIOS_CPU_FAST_FIRST=1", "ONEIOS_CPU_PIN_CORE_CTL=1", "ONEIOS_CPU_ALL_P=1"],
         takeover: false,
     },
     // docs/s25.md: [F] SM-S931B, pa1q, SM8750. panel-fallback=1080x2340@120 [F] (xaxaapple/s25ver's device profile and

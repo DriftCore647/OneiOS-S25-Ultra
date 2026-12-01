@@ -7,8 +7,8 @@
 //! changed showed an older picture of itself for a frame and then the right one ("when the UI changes it glitches and
 //! updates", 2026-11-22). Now the whole buffer is locked (so Surface copies nothing back) and the helper fills what
 //! that buffer lacks itself, from the snapshot: the union of what every post changed since the buffer was last
-//! filled, and what this post changes. Buffers are told apart by the address the lock maps them at; one not seen yet
-//! (or forgotten: more than BUFFERS) is filled whole.
+//! filled, and what this post changes. Track only stable keys from buffers the helper owns. A recycled window
+//! mapping can return at the same address with different contents, so window buffers are always filled whole.
 use super::Rect;
 
 pub const BUFFERS: usize = 8;
@@ -78,6 +78,9 @@ impl Buffers {
             if Some(j) != found {
                 k.stale.union(changed);
             }
+        }
+        if bits == 0 {
+            return; // no stable identity, so the next lock must also be filled whole
         }
         let i = found.unwrap_or_else(|| {
             let fresh = Known { bits, stale: Rect::EMPTY, used: 0 };

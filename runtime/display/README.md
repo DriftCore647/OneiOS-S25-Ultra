@@ -220,18 +220,19 @@ so buffers the CPU cannot read lose nothing. Half-float frames keep the window p
 The choice: xnuhost's `display-present=ahb` (the default; docs/switches.md) sets bit 1 of the `options` message
 (`OPTION_PRESENT_AHB`), which comes right after the hello; the poster reads it before its first lock. In the helper's
 own environment `ONEIOS_DISPLAY_PRESENT=ahb|window` wins (a test by hand). Their child came from the Java half
-(`ASurfaceControl_fromJava`, Android 14); ours is made by the native half from the layer's window (API 29, their
-fallback) because the choice is known only after the hello, at the first post: so OneiOSDisplay.java is unchanged (its
-`finally` removes the layer, which takes the child with it).
+(`ASurfaceControl_fromJava`, Android 14); ours is made by the native half at the first post, because the choice is known
+only after the hello (OneiOSDisplay.java's `finally` removes the layer, which takes the child with it). First
+`ASurfaceControl_createFromWindow` on the layer's window (API 29, their fallback); when it gives none,
+`ASurfaceControl_create` under the layer's own SurfaceControl, which `nRun` now receives (`layer`) and the native half
+turns into the NDK's with `ASurfaceControl_fromJava`, looked up with `dlsym` (API 34; the runtime links against API 30
+stubs). `src/xhd/child.rs` chooses (its four tests: `rustc --edition=2021 --test src/xhd/child.rs`), and the helper says
+which: `oneios-display: display-present=ahb: the child surface by ...`. Why: on an SM-S938B with Android 17
+(`S938BXXUDDZJB`, 2026-11-29/30) every session logged `display-present=ahb: no child surface of the layer
+(ASurfaceControl_createFromWindow gave none): the window path`. The second way is built, not booted yet.
 
 The fallback: whatever is missing (the option, an 8-bit frame, `AHardwareBuffer_isSupported`, the child, one of the
-three allocations; later a lock, a post, or an in-flight completion timeout past `IN_FLIGHT_WAIT`), the helper says why
-once and posts through the window as before (`test_present_fallbacks`, `test_present_gives_up`,
-`test_present_timeout_falls_back_to_window`). Per-slot ownership tracks the currently scanned-out (`on_screen`) buffer
-and active transaction IDs: if SurfaceFlinger coalesces/supersedes a queued transaction (`onComplete` with no release
-fence while a newer transaction is still in flight), both candidate slots are held deferred until the newer transaction
-completes and delivers the real release fence (`test_present_coalesced_preserves_on_screen_and_fence`), preventing
-mid-scanout overwrites (horizontal tearing) and misassigned release fences (issue #109, 2026-11-30). The way back to One UI: at the run's end the child is hidden and
+three allocations; later a lock or a post refused), the helper says why once and posts through the window as before
+(`test_present_fallbacks`, `test_present_gives_up`). The way back to One UI: at the run's end the child is hidden and
 taken off the layer in one transaction and the buffers are let go (`Present`'s drop, after up to 1 s for what is in
 flight); every buffer goes with the process anyway, and the return restarts surfaceflinger.
 
@@ -377,8 +378,9 @@ extended sRGB: components below 0 and above 1), white at 1.0, white at 2.0. What
   picture of itself and then updates. xnuhost's own copy never did this, because the guest flushes its whole surface,
   so every post was whole. Now the buffer is locked whole (Surface copies nothing back) and the helper fills what
   that buffer lacks from the snapshot: the union of what every post changed since it was last filled, and this post's
-  change (`Buffers`, `src/xhd/buffers.rs`; C: `struct xhd_buffers`). Buffers are told apart by the address the lock maps them at. A buffer not seen yet,
-  or forgotten (more than 8), is filled whole, and so is every buffer when one is not of the frame's size. The 10 s
+  change (`Buffers`, `src/xhd/buffers.rs`; C: `struct xhd_buffers`). Partial fills use the stable slot of a helper-owned AHardwareBuffer.
+  Android's window lock only supplies a CPU mapping. A new window buffer can be mapped at an old address, so
+  the helper fills the whole picture on each window post. An unchanged input frame still needs no post. The 10 s
   line has `B buffers seen (K forgotten)` and `F% filled`. Test: `test_buffers` in `src/xhd/tests.rs` (from `test_display.c`), a model of
   `Surface::lock` on an 8x8 picture through 300 frames of changing rectangles. The old way shows a wrong picture
   with 3 and 4 buffers and none with 2, and the new way none with 1 to 5 buffers, in turn or in any order. How many
@@ -450,3 +452,8 @@ frame, the boot screen ends, and the panel is black as before. On the phone, rea
 frame of its own: all black ...` (where the old rule was ready) and `guest ready: first frame with content, T s and N
 frames after the guest's first (black) frame`; in `control/bootui.log` the feeder's `the boot screen ends` line at
 the same time, and on the glass the boot screen until the Apple logo.
+
+**This branch (S25 Ultra, 2026-12-01):** the present path is the one of before upstream's per-slot ownership (issue
+#109's coalesced-transaction tracking, `dd438690`): with it merged (`0.1.54-s25u.1`) the owner saw glitches come back,
+which no session with this path had shown on this phone; whether that change caused them is not proven
+(docs/s25.md).

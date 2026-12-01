@@ -1,0 +1,64 @@
+diff --git a/bsd/kern/oneios_hosted_root.c b/bsd/kern/oneios_hosted_root.c
+--- a/bsd/kern/oneios_hosted_root.c
++++ b/bsd/kern/oneios_hosted_root.c
+@@ -1266,18 +1266,44 @@
+ 	}
+ 	clock_interval_to_deadline(2, NSEC_PER_SEC, &deadline);
+ 	thread_call_enter_delayed(oneios_bootstrap_call, deadline);
++}
++
++/*
++ * OneiOS hosted (0117, 2026-11-30, S25 Ultra): the service manager of the boot addon. A Data store made from a seed
++ * without the helpers (every image made on the phone so far: "no /private/var/oneios/bin/oneios-init in this seed")
++ * runs no service of ours, and a new seed starts the store over (iOS's data lost). The boot addon (kernel.kc.gpuaddon,
++ * written into /private/var/ngpu at each boot before this runs, its CDHashes in the owner trust module) may carry
++ * oneios/bin/oneios-init and its services (oneios-tool ios addon --oneios; userland/appinst/build.sh): when the seed
++ * has none, that one is started, with /private/var/ngpu/oneios as its root (oneios-init's first argument). The seed's
++ * stays first. Which one: 1 the seed's, 2 the addon's, 0 none. Pure: kernel/tests/host.sh builds it from this patch.
++ */
++static int
++oneios_service_manager_pick(int seed, int addon)
++{
++	if (seed) {
++		return 1;
++	}
++	return addon ? 2 : 0;
+ }
+ 
++volatile int oneios_service_manager_from;    /* 0117: oneios_service_manager_pick's answer */
++
+ static int
+ oneios_service_manager(proc_t p, user_addr_t scratch)
+ {
+ 	static const char path[] = "/private/var/oneios/bin/oneios-init";
+-	const char *const argv[] = {path, NULL};
++	static const char addon_path[] = "/private/var/ngpu/oneios/bin/oneios-init", addon_root[] = "/private/var/ngpu/oneios";
++	const char *argv[] = {path, NULL, NULL};
+ 	uint64_t deadline;
+ 	int pid = 0, error;
+-	if (!oneios_exists(path)) {
+-		return ENOENT;          /* a seed built without the helpers (no iOS SDK on the build machine) */
++	oneios_service_manager_from = oneios_service_manager_pick(oneios_exists(path), oneios_exists(addon_path));
++	if (oneios_service_manager_from == 0) {
++		return ENOENT;          /* a seed built without the helpers (no iOS SDK on the build machine), and no addon's */
+ 	}
++	if (oneios_service_manager_from == 2) {
++		argv[0] = addon_path;   /* 0117 */
++		argv[1] = addon_root;
++	}
+ 	if ((error = oneios_spawn(p, scratch, argv, &pid))) {
+ 		return error;
+ 	}
+@@ -1304,9 +1330,10 @@
+ 	printf("OneiOS launch policy: cryptex views: stage %d, status %d\n", oneios_cryptex_stage, oneios_cryptex_status);
+ 	oneios_service_manager_status = oneios_service_manager(process, (user_addr_t)scratch);
+ 	if (oneios_service_manager_status == ENOENT) {
+-		printf("OneiOS launch policy: no /private/var/oneios/bin/oneios-init in this seed: no service manager\n");
++		printf("OneiOS launch policy: no /private/var/oneios/bin/oneios-init in this seed nor in the boot addon: no service manager\n");
+ 	} else {
+-		printf("OneiOS launch policy: service manager: status %d, pid %d\n", oneios_service_manager_status, oneios_service_manager_pid);
++		printf("OneiOS launch policy: service manager: status %d, pid %d (%s)\n", oneios_service_manager_status,
++		    oneios_service_manager_pid, oneios_service_manager_from == 2 ? "the boot addon's, /private/var/ngpu/oneios" : "the Data seed's");
+ 	}
+ 	return 0;
+ }

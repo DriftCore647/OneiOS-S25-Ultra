@@ -89,6 +89,10 @@ pub fn stage_edit(root: &Path, hooks: &Path, jobs: &str, knows: bool, rt: bool) 
                 a.push(Value::String("patches/mesa/turnip-a8xx-bindless-invalidate.patch".into()));
                 // userland/metal/turnip-gmem-mutable-swap.patch: GMEM swap fixup, linear view->is_mutable, unpadded attachments, lazy BO GMEM preference.
                 a.push(Value::String("patches/mesa/turnip-gmem-mutable-swap.patch".into()));
+                // userland/metal/turnip-a830-double-pvtmem.patch (Mesa 791d6d0f, QCTDD10982019): a8xx gen1 per-wave pvtmem doubled.
+                a.push(Value::String("patches/mesa/turnip-a830-double-pvtmem.patch".into()));
+                // userland/metal/turnip-descriptor-set-align.patch (Mesa cd38201d): descriptor sets 64-byte aligned after a reset.
+                a.push(Value::String("patches/mesa/turnip-descriptor-set-align.patch".into()));
                 // userland/metal/turnip-darwin-lazy-mappable-and-ro.patch: lazy BLOB_FLAG_MAPPABLE on BoAlloc, "map"/"idl"/"act" GEM_SET_NAME hints, MSM_BO_GPU_READONLY propagation.
                 a.push(Value::String("patches/mesa/turnip-darwin-lazy-mappable-and-ro.patch".into()));
             }
@@ -1448,6 +1452,35 @@ fn camera_files(dir: &Path) -> Result<Vec<AddonFile>> {
     Ok(vec![("camera/MediaCapture/H9ISP.mediacapture".into(), file_mode(&file)?, data)])
 }
 
+/// A folder's regular files under `oneios/` (the kernel writes them to /private/var/ngpu/oneios), in name order, each
+/// with 0755 when executable, else 0644. A link or anything but a file or folder is refused: the kernel writes files only.
+fn oneios_files(dir: &Path) -> Result<Vec<AddonFile>> {
+    fn walk(dir: &Path, rel: &str, out: &mut Vec<AddonFile>) -> Result<()> {
+        let mut entries: Vec<_> = std::fs::read_dir(dir).with_context(|| dir.display().to_string())?.flatten().collect();
+        entries.sort_by_key(|e| e.file_name());
+        for e in entries {
+            let p = e.path();
+            let name = e.file_name().to_string_lossy().into_owned();
+            let r = if rel.is_empty() { name } else { format!("{rel}/{name}") };
+            let kind = std::fs::symlink_metadata(&p).with_context(|| p.display().to_string())?.file_type();
+            if kind.is_dir() {
+                walk(&p, &r, out)?;
+            } else if kind.is_file() {
+                out.push((format!("oneios/{r}"), file_mode(&p)?, std::fs::read(&p)?));
+            } else {
+                bail!("{}: not a file or a folder (the boot addon carries files only)", p.display());
+            }
+        }
+        Ok(())
+    }
+    let mut out = Vec::new();
+    walk(dir, "", &mut out)?;
+    if out.is_empty() {
+        bail!("{}: no files", dir.display());
+    }
+    Ok(out)
+}
+
 /// The files as an NGPUADD2 sidecar (Droid-VM-UniXNU's make-gpu-addon.py's format): "NGPUADD2", u32 count, u32 0,
 /// u64 size; per file u32 name length (with its NUL), u32 mode, u64 size, u64 packed size, the name and the zlib
 /// stream each padded to 8. Refused over xnuhost's limit or with a name the kernel would refuse.
@@ -1502,11 +1535,12 @@ pub fn gpuaddon(bundle: &Path, output: &Path, gl: Option<&Path>) -> Result<()> {
     Ok(())
 }
 
-/// `ios addon OUTPUT [--metal BUNDLE] [--camera DIR]`: the boot addon (the kernel.kc.gpuaddon sidecar) with the Metal
-/// plug-in under addons/ (hosted 0031's union), the capture plug-in under camera/ (hosted 0090's), or both; and
+/// `ios addon OUTPUT [--metal BUNDLE] [--camera DIR] [--oneios DIR]`: the boot addon (the kernel.kc.gpuaddon sidecar)
+/// with the Metal plug-in under addons/ (hosted 0031's union), the capture plug-in under camera/ (hosted 0090's), or both,
+/// and with --oneios a folder under oneios/ (userland/appinst/build.sh's: oneios-init, appinst; hosted 0117); and
 /// OUTPUT.cdhashes, one `CDHASH NAME` line for each Mach-O file in it: the CDHashes the image's owner-trust.json must
 /// list (`oneios-tool phone addon OUTPUT` adds them).
-pub fn addon(output: &Path, metal: Option<&Path>, camera: Option<&Path>, gl: Option<&Path>) -> Result<()> {
+pub fn addon(output: &Path, metal: Option<&Path>, camera: Option<&Path>, gl: Option<&Path>, oneios: Option<&Path>) -> Result<()> {
     if metal.is_none() && camera.is_none() {
         bail!("ios addon OUTPUT --metal BUNDLE and/or --camera DIR: nothing to put in it");
     }
@@ -1521,6 +1555,11 @@ pub fn addon(output: &Path, metal: Option<&Path>, camera: Option<&Path>, gl: Opt
     if let Some(dir) = camera {
         files.extend(camera_files(dir)?);
     }
+    let before_oneios = files.len();
+    if let Some(dir) = oneios {
+        files.extend(oneios_files(dir)?);
+    }
+    let oneios_count = files.len() - before_oneios;
     let mut cdhashes = String::new();
     for (name, _, data) in &files {
         if let Ok(slices) = oneios_tweaks::macho::describe(data) {
@@ -1534,11 +1573,12 @@ pub fn addon(output: &Path, metal: Option<&Path>, camera: Option<&Path>, gl: Opt
     let list = format!("{}.cdhashes", output.display());
     std::fs::write(&list, &cdhashes).with_context(|| list.clone())?;
     println!(
-        "addon: {}: {} files ({} of the Metal plug-in (and the A56's OpenGL ES) under addons/, {} of the capture plug-in under camera/), {} bytes; {} CDHashes in {list}",
+        "addon: {}: {} files ({} of the Metal plug-in (and the A56's OpenGL ES) under addons/, {} of the capture plug-in under camera/, {} under oneios/), {} bytes; {} CDHashes in {list}",
         output.display(),
         files.len(),
         metal_count,
-        files.len() - metal_count,
+        before_oneios - metal_count,
+        oneios_count,
         blob.len(),
         cdhashes.lines().count()
     );
@@ -1663,6 +1703,30 @@ pub fn read_gpuaddon(blob: &[u8]) -> Result<Vec<(String, u32, Vec<u8>)>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oneios_folder_under_oneios_with_modes() {
+        let dir = std::env::temp_dir().join(format!("oneios-addon-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        std::fs::create_dir_all(dir.join("enabled")).unwrap();
+        std::fs::write(dir.join("bin/appinst"), b"\xcf\xfa\xed\xfe").unwrap();
+        std::fs::write(dir.join("enabled/appinst-serve"), b"").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir.join("bin/appinst"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(dir.join("enabled/appinst-serve"), std::fs::Permissions::from_mode(0o644)).unwrap();
+        let files = oneios_files(&dir).unwrap();
+        let got: Vec<(&str, u32)> = files.iter().map(|(n, m, _)| (n.as_str(), *m)).collect();
+        assert_eq!(got, vec![("oneios/bin/appinst", 0o755), ("oneios/enabled/appinst-serve", 0o644)]);
+        // an empty file packs (the kernel takes a zlib stream of 0 bytes: packed is never 0)
+        let blob = pack(&files).unwrap();
+        assert_eq!(&blob[..8], b"NGPUADD2");
+        assert_eq!(u32::from_le_bytes(blob[8..12].try_into().unwrap()), 2);
+        // a link is refused
+        std::os::unix::fs::symlink("/etc/passwd", dir.join("bin/link")).unwrap();
+        assert!(oneios_files(&dir).unwrap_err().to_string().contains("not a file or a folder"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     fn hooks_file(target: &str) -> serde_json::Value {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../userland/metal/hooks").join(format!("{}.json", target.replace(' ', "-")));
@@ -1825,7 +1889,7 @@ mod tests {
             ]
         );
         // the same through `ios addon --gl`; a folder of another name is refused as --gl, the GL bundle as the Metal one
-        addon(&dir.join("b.gpuaddon"), Some(&m), None, Some(&g)).unwrap();
+        addon(&dir.join("b.gpuaddon"), Some(&m), None, Some(&g), None).unwrap();
         assert_eq!(read_gpuaddon(&std::fs::read(dir.join("b.gpuaddon")).unwrap()).unwrap().len(), 7);
         assert!(gpuaddon(&m, &out, Some(&m)).is_err());
         assert!(gpuaddon(&g, &out, None).is_err());
@@ -2008,7 +2072,7 @@ mod tests {
         std::fs::write(cam.join("H9ISP.mediacapture"), b"not a Mach-O").unwrap();
         // the camera plug-in alone: one file under camera/, no Metal file (hosted 0090 keeps the seed's Metal plug-in)
         let out = dir.join("c.gpuaddon");
-        addon(&out, None, Some(&cam), None).unwrap();
+        addon(&out, None, Some(&cam), None, None).unwrap();
         let files = read_gpuaddon(&std::fs::read(&out).unwrap()).unwrap();
         assert_eq!(files.iter().map(|f| (f.0.as_str(), f.1)).collect::<Vec<_>>(), vec![("camera/MediaCapture/H9ISP.mediacapture", 0o644)]);
         assert_eq!(files[0].2, b"not a Mach-O");
@@ -2016,7 +2080,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(dir.join("c.gpuaddon.cdhashes")).unwrap(), "");
         // both: the Metal files first (as `ios gpuaddon` writes them), then the camera's; the file itself is taken too
         let both = dir.join("b.gpuaddon");
-        addon(&both, Some(&b), Some(&cam.join("H9ISP.mediacapture")), None).unwrap();
+        addon(&both, Some(&b), Some(&cam.join("H9ISP.mediacapture")), None, None).unwrap();
         let names: Vec<String> = read_gpuaddon(&std::fs::read(&both).unwrap()).unwrap().into_iter().map(|f| f.0).collect();
         assert_eq!(
             names,
@@ -2025,12 +2089,12 @@ mod tests {
         // the Metal part is byte for byte `ios gpuaddon`'s
         let metal = dir.join("m.gpuaddon");
         gpuaddon(&b, &metal, None).unwrap();
-        addon(&dir.join("m2.gpuaddon"), Some(&b), None, None).unwrap();
+        addon(&dir.join("m2.gpuaddon"), Some(&b), None, None, None).unwrap();
         assert_eq!(std::fs::read(&metal).unwrap(), std::fs::read(dir.join("m2.gpuaddon")).unwrap());
         // refusals: nothing asked for, a file of another name
-        assert!(addon(&dir.join("x"), None, None, None).is_err());
+        assert!(addon(&dir.join("x"), None, None, None, None).is_err());
         std::fs::write(dir.join("other.dylib"), b"x").unwrap();
-        assert!(addon(&dir.join("x"), None, Some(&dir.join("other.dylib")), None).is_err());
+        assert!(addon(&dir.join("x"), None, Some(&dir.join("other.dylib")), None, None).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

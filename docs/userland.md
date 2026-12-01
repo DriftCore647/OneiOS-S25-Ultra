@@ -412,6 +412,15 @@ kills arm64 platform binaries at exec (ownervisor `build.py`). A debug shell (dr
 `helpers/README.md` says where to take one (`external/ownervisor`, `external/applebox`, droidvm
 `ipados27/scripts/add-ownervisor-data.py`).
 
+**appinst, the `.ipa` installer (`userland/appinst`, 2026-11-30, from YumikoHayamato/OneiOS PR #1; built and
+host-tested, not run in a guest).** `appinst install FILE.ipa` re-signs a decrypted app ad hoc in the guest
+(`adsign.c`, codesign's bytes) and writes its CDHashes to `/private/var/oneios/trust-inbox/`; at the next boot xnuhost
+adds them to the owner trust module (`docs/booter.md`, the trust inbox), and the `appinst-finalize` service registers
+the app with LaunchServices. A Data store without helpers gets appinst and `oneios-init` from the boot addon's
+`oneios/` (`oneios-tool ios addon --oneios`), which hosted 0117 starts from `/private/var/ngpu/oneios`. The install
+page is `http://127.0.0.1:8088/` in Safari. `userland/appinst/README.md` has the steps, the open questions and the
+tests.
+
 ### 7.1 The Metal plug-in
 
 Built by `userland/metal/build.sh` on macOS (Xcode) or Linux (`docs/gpu.md` section 7 has the pieces, the pins, what

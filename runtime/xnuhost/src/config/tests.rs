@@ -1340,25 +1340,34 @@ fn host_device() {
         assert!(c.host.is_none() && c.host_line.contains("unknown phone (read: no property area)"));
         assert_eq!(host_clear(c), off);
     }
-    // The S25 Ultra: 1440x3120@120 panel fallback, built-in side keys, S Pen, hardware encoder, and the SoC rule on its
-    // own trips and 3 readings (environment defaults, set by the session, not here).
+    // The S25 Ultra (docs/s25.md, 2026-11-30): 60 Hz, the icon store's generation 2, libmalloc's deferred reclaim for
+    // backboardd and SpringBoard (hosted 0115), no wifi (the phone's Wi-Fi, wifi=auto); the SoC rule on its own trips
+    // and on 3 readings and the camera bridge off are environment defaults (set by the session, not here).
     let props = host_props(&dir, "s25u", "SM-S938B", "SM8750");
     let c = rig.finish(Some(&props), None, None).unwrap();
     assert!(c.host == find("galaxy-s25-ultra"));
-    assert_eq!(c.panel_fallback, Some(PanelMode { width: 1440, height: 3120, hz: 120 }));
-    assert_eq!(c.pen, Pen::Auto);
-    assert_eq!(c.encoder, Encoder::Auto);
-    assert!(c.boot_args.contains("oneios-hid-buttons-builtin=1") && c.boot_args.contains("oneios-button-haptics=1"));
     assert!(c.host_line.contains(
-        "; defaults: panel-fallback=1440x3120@120, boot-args-add=oneios-hid-buttons-builtin=1 oneios-button-haptics=1, pen=auto, encoder=auto, ONEIOS_THERMAL_SOC_TRIPS=1, ONEIOS_THERMAL_SOC_SAMPLES=3"
-    ));
-    assert!(std::env::var_os("ONEIOS_THERMAL_SOC_TRIPS").is_none());
-    let mut c = host_clear(c);
-    c.panel_fallback = None;
-    c.pen = Pen::Off;
-    c.encoder = Encoder::Off;
-    c.boot_args = off.boot_args.clone();
-    assert_eq!(c, off);
+        "; defaults: width=880, height=1912, scale=2, hz=60, boot-args-add=oneios-icons-generation=6 oneios-reusable-keep=1 oneios-fault-around=8 oneios-malloc-reclaim=backboardd,SpringBoard oneios-disable-jobs-add=com.apple.mediaanalysisd,com.apple.mediaanalysisd.service,com.apple.intelligenceflowd,com.apple.PerfPowerServices, sensors-hz=25, ONEIOS_THERMAL_SOC_TRIPS=1, ONEIOS_THERMAL_SOC_SAMPLES=3, ONEIOS_CAMERA=0, ONEIOS_CPU_FAST_FIRST=1, ONEIOS_CPU_PIN_CORE_CTL=1, ONEIOS_CPU_ALL_P=1"
+    ), "{}", c.host_line);
+    assert!(std::env::var_os("ONEIOS_THERMAL_SOC_TRIPS").is_none() && std::env::var_os("ONEIOS_CAMERA").is_none());
+    assert!(
+        c.hz == 60 && c.wifi == Wifi::Auto && c.gpu_level == GpuLevel::Deadline && c.ram_tasks_awake == RAM_TASKS_AWAKE,
+        "{}",
+        c.host_line
+    );
+    assert_eq!(c.sensors_hz, 25, "{}", c.host_line);
+    // The frame: 880x1912 @2x (440x956 points, the Pro Max's) where nothing else gives one; the helper scales it.
+    assert!(c.width == 880 && c.height == 1912 && c.scale == 2, "{}x{} @{}", c.width, c.height, c.scale);
+    // A width of its own (xnuhost.conf width=1080) keeps the row's frame out, and its scale with it: @3x as before.
+    let c = rig.finish(Some(&props), None, Some("width=1080")).unwrap();
+    assert!(c.width == 1080 && c.scale == 3, "{}x{} @{}", c.width, c.height, c.scale);
+    let c = rig.finish(Some(&props), None, None).unwrap();
+    assert!(c.boot_args.contains("oneios-icons-generation=6"));
+    assert!(c.boot_args.contains("oneios-malloc-reclaim=backboardd,SpringBoard"));
+    assert!(c.boot_args.contains("oneios-disable-jobs-add=com.apple.mediaanalysisd,"));
+    // xnuhost.conf's wifi=cell still gives the made-up network over the tap.
+    let c = rig.finish(Some(&props), None, Some("wifi=cell")).unwrap();
+    assert!(c.wifi == Wifi::Cell, "{}", c.host_line);
     // The S25: 1080x2340 panel fallback, corner-radius=34, built-in side keys, treble thermal SKIN with fallback.
     let props = host_props(&dir, "s25", "SM-S931B", "SM8750");
     let c = rig.finish(Some(&props), None, None).unwrap();

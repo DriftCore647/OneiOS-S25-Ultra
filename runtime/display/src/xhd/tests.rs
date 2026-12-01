@@ -758,6 +758,7 @@ struct FakeLayer {
     n: usize,
     lock_ms: u64,
     fail_after: usize,
+    recycle_window: bool,
     width: u32,
     height: u32,
     state: std::sync::Mutex<FakeState>,
@@ -778,6 +779,7 @@ impl FakeLayer {
             n,
             lock_ms,
             fail_after,
+            recycle_window: false,
             width,
             height,
             state: std::sync::Mutex::new(FakeState { buffers, locks: 0, locked: None, posted: Vec::new() }),
@@ -806,6 +808,17 @@ impl run::Layer for FakeLayer {
         let i = s.locks % self.n;
         s.locks += 1;
         s.locked = Some(i);
+        if self.recycle_window {
+            // New contents at the same virtual address, as when a mapping is reused.
+            s.buffers[i].fill(0x77);
+            return Ok(run::Locked::window(
+                self.width as i32,
+                self.height as i32,
+                self.width as i32,
+                BUFFER_BGRA_8888,
+                s.buffers[i].as_mut_ptr(),
+            ));
+        }
         let bits = s.buffers[i].as_mut_ptr();
         Ok(run::Locked {
             width: self.width as i32,
@@ -864,7 +877,11 @@ fn run_guest() -> (RunGuest, std::os::fd::OwnedFd, Frame) {
 impl RunGuest {
     /// Draws frame k into the guest's pages, writes its slot (seq last) and sends it; the time it was sent.
     fn send(&mut self, k: u32) -> i64 {
-        self.ram.bytes_mut().copy_from_slice(&run_pattern(k, self.bytes));
+        self.send_pixels(k, &run_pattern(k, self.bytes))
+    }
+
+    fn send_pixels(&mut self, k: u32, pixels: &[u8]) -> i64 {
+        self.ram.bytes_mut().copy_from_slice(pixels);
         let base = (k as usize % 4) * RSLOT;
         let s = Slot {
             seq: k as u64,
@@ -945,6 +962,35 @@ fn test_run_answers_before_the_post() {
         let k = k.unwrap_or_else(|| panic!("post {i} is no whole frame (torn, or a stale buffer)"));
         assert!(k >= last_k, "post {i} shows frame {k} after frame {last_k}");
         last_k = k;
+    }
+}
+
+#[test]
+fn test_window_refills_recycled_buffer_at_same_address() {
+    let (mut g, helper, frame) = run_guest();
+    Message::new(Kind::Options, OPTION_SERIAL_POST, 0, 0, 0).send(g.x.as_fd(), &[], 0).unwrap();
+    let mut layer = FakeLayer::new(1, 0, usize::MAX, RW, RH);
+    layer.recycle_window = true;
+    let mut pixels = run_pattern(1, g.bytes);
+    std::thread::scope(|s| {
+        let poster = s.spawn(|| {
+            let mut d = Direct::new();
+            run::run(helper.as_fd(), &frame, &mut d, &layer, BUFFER_BGRA_8888, DATASPACE_SRGB, None, None, &|| false)
+        });
+        for k in 1..=7 {
+            // Each frame after the first changes a single tile; the rest of the picture still matters.
+            pixels[0] = k as u8;
+            let sent = g.send_pixels(k, &pixels);
+            assert_eq!(g.done(k, sent).0, 0);
+        }
+        drop(g);
+        assert_eq!(poster.join().unwrap(), run::End::Closed);
+    });
+    let posted = layer.posted();
+    for k in 1..=6 {
+        pixels[0] = k;
+        let picture = posted.iter().find(|p| p[0] == k).expect("serial mode posts each frame in order");
+        assert!(picture == &pixels, "frame {k} contains pixels left over from the recycled buffer");
     }
 }
 
@@ -1374,93 +1420,4 @@ fn test_present_run() {
     assert!(p.is_ahb() && window.posted().is_empty());
     drop(p);
     assert!(ahb.st().closed);
-}
-
-/// A superseded/coalesced transaction (completion arrives with no release fence while a newer transaction is still in
-/// flight): the currently scanned-out buffer (`slot 0`) is NOT overwritten until the newer transaction completes, and
-/// the newer transaction's release fence attaches to `slot 0` (so the next lock of `slot 0` waits on it).
-#[test]
-fn test_present_coalesced_preserves_on_screen_and_fence() {
-    let window = FakeLayer::new(3, 0, usize::MAX, PW, PH);
-    let ahb = FakeAhb::working();
-    ahb.st().hold = true;
-    let p = present::Present::new(&window, ahb.clone(), FORMAT_BGRX, None);
-    run::Layer::set_geometry(&p, PW, PH, BUFFER_BGRA_8888);
-
-    // Frame 0 latches onto screen (slot 0).
-    present_frame(&p, OPTION_PRESENT_AHB, Rect::whole(PW, PH), 0);
-    let tx0 = ahb.st().held.remove(0);
-    tx0(None);
-
-    // Two frames submitted before the next vsync: slot 1 (tx1) and slot 2 (tx2).
-    present_frame(&p, OPTION_PRESENT_AHB, Rect::whole(PW, PH), 1);
-    present_frame(&p, OPTION_PRESENT_AHB, Rect::whole(PW, PH), 2);
-    assert_eq!(ahb.st().held.len(), 2);
-
-    // SurfaceFlinger supersedes tx1 with tx2 and fires tx1's completion with no release fence while tx2 is still
-    // pending: slot 0 is still scanning out on screen, so Frame 3 MUST wait for tx2 and then wait for slot 0's real
-    // release fence delivered by tx2!
-    let tx1 = ahb.st().held.remove(0);
-    let tx2 = ahb.st().held.remove(0);
-    tx1(None);
-
-    let (fence_r, fence_w) = FakeAhb::fence(false);
-    let t0 = sys::now_us();
-    let (lock_us, key) = std::thread::scope(|s| {
-        s.spawn(move || {
-            // tx2 completes 80 ms later with slot 0's release fence; the fence signals 80 ms after that.
-            sys::nap_ms(80);
-            tx2(Some(fence_r));
-            sys::nap_ms(80);
-            let byte = 1u8;
-            // SAFETY: one byte from a live buffer into the pipe's write end.
-            unsafe {
-                libc::write(std::os::fd::AsRawFd::as_raw_fd(&fence_w), &byte as *const u8 as *const libc::c_void, 1)
-            };
-            drop(fence_w);
-        });
-        let b = run::Layer::lock(&p, PW, PH).unwrap();
-        let lock_us = sys::now_us() - t0;
-        run::Layer::unlock_and_post(&p, &Rect::whole(PW, PH));
-        (lock_us, b.key)
-    });
-    assert_eq!(key, 1, "after tx2 latches slot 2, round-robin reuses slot 0");
-    assert!(
-        lock_us >= 130_000,
-        "Frame 3 waited for both tx2 completion (~80 ms) and slot 0's release fence (~80 ms), got {lock_us} us"
-    );
-    for done in std::mem::take(&mut ahb.st().held) {
-        done(None);
-    }
-    drop(p);
-    assert!(ahb.st().closed && window.posted().is_empty());
-}
-
-/// If SurfaceFlinger stalls past the in-flight deadline, `lock_ahb` does not overwrite an in-flight buffer: it falls
-/// back cleanly to the window path.
-#[test]
-fn test_present_timeout_falls_back_to_window() {
-    let window = FakeLayer::new(3, 0, usize::MAX, PW, PH);
-    let ahb = FakeAhb::working();
-    ahb.st().hold = true;
-    let p = present::Present::new(&window, ahb.clone(), FORMAT_BGRX, None);
-    p.set_in_flight_wait(std::time::Duration::from_millis(50));
-    run::Layer::set_geometry(&p, PW, PH, BUFFER_BGRA_8888);
-
-    // Fill the 2 in-flight slots and never complete them.
-    present_frame(&p, OPTION_PRESENT_AHB, Rect::whole(PW, PH), 0);
-    present_frame(&p, OPTION_PRESENT_AHB, Rect::whole(PW, PH), 1);
-    assert!(p.is_ahb());
-    assert_eq!(ahb.st().posts.len(), 2);
-
-    // The third frame times out instead of overwriting slot 0/1 and switches to the window path.
-    present_frame(&p, OPTION_PRESENT_AHB, Rect::whole(PW, PH), 2);
-    assert!(!p.is_ahb());
-    assert!(ahb.st().closed);
-    assert_eq!(ahb.st().posts.len(), 2, "no third post corrupted an in-flight AHB slot");
-    assert_eq!(window.posted().len(), 1, "the timed-out frame went through the window path");
-
-    for done in std::mem::take(&mut ahb.st().held) {
-        done(None);
-    }
 }

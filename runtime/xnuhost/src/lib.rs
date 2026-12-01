@@ -71,5 +71,9 @@ pub mod usb;
 pub mod virtio_blk;
 /// The virtio GPU device.
 pub mod virtio_gpu;
+/// The trust inbox at boot: appinst's CDHashes into the owner trust module.
+pub mod trustinbox;
+/// The trust inbox's file format (pure, tested on any host).
+pub mod trustinbox_parse;
 /// The virtio input device.
 pub mod virtio_input;

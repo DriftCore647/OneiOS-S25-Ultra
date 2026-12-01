@@ -283,6 +283,47 @@ if command -v "${CC:-cc}" > /dev/null; then
 else
   echo "skipped: 0098's rename (no ${CC:-cc})"
 fi
+# Hosted 0115's choice of the processes that get libmalloc's deferred reclaim: oneios_malloc_reclaim_wants as the patch
+# adds it (its + lines from "static int" to the closing brace), built with kernel/patches/oneios-hosted/tests.
+if command -v "${CC:-cc}" > /dev/null; then
+  t=$(mktemp -d)
+  awk '/^\+oneios_malloc_reclaim_wants\(/ { print prev; on = 1 } on { print } on && /^\+}/ { exit } { prev = $0 }' \
+    kernel/patches/oneios-hosted/0115-malloc-deferred-reclaim.patch | sed 's/^+//' > "$t/wants.c"
+  grep -q 'strncmp(s, name, length)' "$t/wants.c" || fail "0115: oneios_malloc_reclaim_wants not found in the patch"
+  "${CC:-cc}" -std=c11 -Wall -Wextra -I "$t" kernel/patches/oneios-hosted/tests/test_malloc_reclaim.c -o "$t/test" || fail "0115: build"
+  "$t/test" || fail "0115: wants"
+  rm -rf "$t"
+  ok "0115: oneios-malloc-reclaim names the executable's last component exactly"
+else
+  echo "skipped: 0115's choice (no ${CC:-cc})"
+fi
+# Hosted 0116's oneios-disable-jobs-add: oneios_jobs_list_add as the patch adds it, with kernel/patches/oneios-hosted/tests.
+if command -v "${CC:-cc}" > /dev/null; then
+  t=$(mktemp -d)
+  awk '/^\+oneios_jobs_list_add\(/ { print prev; on = 1 } on { print } on && /^\+}/ { exit } { prev = $0 }' \
+    kernel/patches/oneios-hosted/0116-disable-jobs-add.patch | sed 's/^+//' > "$t/add.c"
+  grep -q 'memcpy(labels + used, s, n)' "$t/add.c" || fail "0116: oneios_jobs_list_add not found in the patch"
+  "${CC:-cc}" -std=c11 -Wall -Wextra -I "$t" kernel/patches/oneios-hosted/tests/test_jobs_add.c -o "$t/test" || fail "0116: build"
+  "$t/test" || fail "0116: add"
+  rm -rf "$t"
+  ok "0116: oneios-disable-jobs-add appends whole labels to the disable list"
+else
+  echo "skipped: 0116's list (no ${CC:-cc})"
+fi
+# Hosted 0117's choice of the service manager (the Data seed's oneios-init, else the boot addon's):
+# oneios_service_manager_pick as the patch adds it, with kernel/patches/oneios-hosted/tests.
+if command -v "${CC:-cc}" > /dev/null; then
+  t=$(mktemp -d)
+  awk '/^\+oneios_service_manager_pick\(/ { print prev; on = 1 } on { print } on && /^[+ ]}/ { exit } { prev = $0 }' \
+    kernel/patches/oneios-hosted/0117-service-manager-boot-addon.patch | sed "s/^[+ ]//" > "$t/pick.c"
+  grep -q 'return addon ? 2 : 0;' "$t/pick.c" || fail "0117: oneios_service_manager_pick not found in the patch"
+  "${CC:-cc}" -std=c11 -Wall -Wextra -I "$t" kernel/patches/oneios-hosted/tests/test_service_addon.c -o "$t/test" || fail "0117: build"
+  "$t/test" || fail "0117: pick"
+  rm -rf "$t"
+  ok "0117: the Data seed's oneios-init first, the boot addon's when the seed has none"
+else
+  echo "skipped: 0117's choice (no ${CC:-cc})"
+fi
 # Hosted 0103's rewrite of iOS 27 digitizer events into iOS 16.5's layout (the A56's touch): hosted_hid16_element and
 # its helpers as the patch adds them (its + lines from "static int hosted_hid16" to the queue walk, which needs the
 # kernel's types), built with an element made like the fork's dumped touch entry (kernel/patches/oneios-hosted/tests).

@@ -122,8 +122,8 @@ pub enum Command {
         gl: Option<PathBuf>,
     },
     /// The boot addon (the kernel.kc.gpuaddon sidecar, NGPUADD2) with the Metal plug-in (addons/, hosted 0031), the
-    /// capture plug-in (camera/, hosted 0090) or both, and OUTPUT.cdhashes (its Mach-O files' CDHashes, for the
-    /// image's owner-trust.json; `phone addon OUTPUT` stages both)
+    /// capture plug-in (camera/, hosted 0090) or both, the guest's own services (oneios/, hosted 0117) with them, and
+    /// OUTPUT.cdhashes (its Mach-O files' CDHashes, for the image's owner-trust.json; `phone addon OUTPUT` stages both)
     Addon {
         output: PathBuf,
         /// NativeAdrenoMetal.bundle (userland/metal/build.sh's)
@@ -135,6 +135,10 @@ pub enum Command {
         /// the Galaxy A56's OpenGL ES, OneiOSRadeonGL.bundle (userland/metal-amd/gl), beside the Metal plug-in
         #[arg(long)]
         gl: Option<PathBuf>,
+        /// a folder put under oneios/ (/private/var/ngpu/oneios in the guest): userland/appinst/build.sh's oneios/
+        /// (oneios-init, appinst, their services), which hosted 0117 starts when the Data seed has no oneios-init
+        #[arg(long)]
+        oneios: Option<PathBuf>,
     },
 }
 
@@ -175,8 +179,8 @@ fn run(command: Command) -> anyhow::Result<i32> {
         Command::MetalRecord { root, bundle, record, hooks, target } => metal::record(&root, &bundle, &record, &hooks, &target).map(|()| 0),
         Command::BundleRecord { root, bundle, record, target, sources } => metal::bundle_record(&root, &bundle, &record, &target, &sources).map(|()| 0),
         Command::Gpuaddon { bundle, output, gl } => metal::gpuaddon(&bundle, &output, gl.as_deref()).map(|()| 0),
-        Command::Addon { output, metal, camera, gl } => {
-            metal::addon(&output, metal.as_deref(), camera.as_deref(), gl.as_deref()).map(|()| 0)
+        Command::Addon { output, metal, camera, gl, oneios } => {
+            metal::addon(&output, metal.as_deref(), camera.as_deref(), gl.as_deref(), oneios.as_deref()).map(|()| 0)
         }
     }
 }

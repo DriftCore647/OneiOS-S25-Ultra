@@ -1780,6 +1780,16 @@ impl Config {
         if !self.given("encoder") && !image.given("encoder") && device.given("encoder") {
             self.encoder = device.encoder;
         }
+        // wifi=: the command line's, else the image set's (the take above), else the host phone's (galaxy-s25-ultra:
+        // cell, 2026-11-30: iOS's data over the phone's uplink, mobile data included, with no password typed in iOS).
+        if !self.given("wifi") && !image.given("wifi") && device.given("wifi") {
+            self.wifi = device.wifi;
+        }
+        // gpu-level=: the command line's, else the image set's (the take above), else the host phone's (galaxy-s25-ultra:
+        // hold, 2026-12-01: the deadline level's steps down missed frames there, docs/s25.md).
+        if !self.given("gpu-level") && !image.given("gpu-level") && device.given("gpu-level") {
+            self.gpu_level = device.gpu_level;
+        }
         // sensors-hz: the command line's, else the image set's (the take above), else the host phone's (the Xiaomi Mi A3:
         // 25, 2026-12-01). Each motion frame becomes an accelerometer, a gyroscope and a compass HID report that
         // backboardd's event system takes whether or not a client asked (`SPU channel opens 0` on the Mi A3): at 50 Hz,
@@ -2255,6 +2265,8 @@ impl Config {
             | "thermal-cap"
             | "pen"
             | "encoder"
+            | "wifi"
+            | "gpu-level"
             | "ram-gpu-reserve"
             | "ram-tasks"
             | "ram-tasks-awake"
@@ -2337,6 +2349,8 @@ fn device_key(key: &str) -> bool {
             | "astc"
             | "pen"
             | "encoder"
+            | "wifi"
+            | "gpu-level"
             | "ram-gpu-reserve"
             | "ram-tasks"
             | "ram-tasks-awake"

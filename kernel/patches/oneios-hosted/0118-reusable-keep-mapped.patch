@@ -1,0 +1,66 @@
+diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -386,6 +386,23 @@
+ /* 0101: whether the new entry only adds access to the same page (no host unmap needed: a fill maps the rest) */
+ static bool hosted_upgrade_only(pmap_t pmap, pt_entry_t before, pt_entry_t after);
+ #define HOSTED_WHY(w) hosted_flush_why(HOSTED_WHY_##w)
++/*
++ * 0118: oneios-reusable-keep=1 (default 0). A page made reusable (madvise MADV_FREE_REUSABLE, vm_object.c's
++ * deactivate with PMAP_OPTIONS_SET_REUSABLE) keeps its mappings and its referenced and modified bits: the ledgers
++ * (reusable, internal, phys_footprint) and the page's reusable attribute change as before, but no fast fault is armed,
++ * so no host unmap and no refault at the next touch. The modified bit staying set is what keeps it safe: pageout's
++ * pmap_disconnect still reports the page modified, so a reusable page is compressed, never discarded as clean, and a
++ * write after the madvise loses nothing. What changes: such pages are not dropped for free under pressure, and one
++ * written again stays counted as reusable (no CLEAR_REUSABLE from its write fault) until MADV_FREE_REUSE or its unmap.
++ */
++static TUNABLE(uint32_t, hosted_reusable_keep, "oneios-reusable-keep", 0);
++static uint64_t hosted_reusable_kept;
++void hosted_pmap_reusable_stats(uint64_t out[1]);
++void
++hosted_pmap_reusable_stats(uint64_t out[1])
++{
++	out[0] = os_atomic_load(&hosted_reusable_kept, relaxed);
++}
+ #else
+ #define HOSTED_WHY(w) do { } while (0)
+ #endif /* XNU_HOSTED */
+@@ -7558,8 +7575,17 @@
+ 		 * return.  On ARM, this bit is just a debugging aid.
+ 		 */
+ 		ppattr_pa_clear_bits(pa, (pp_attr_t)bits);
++		return;
++	}
++
++#if XNU_HOSTED
++	/* 0118 (the gate first): the ledgers and the reusable attribute only; the bits and the mappings stay */
++	if (hosted_reusable_keep && (options & PMAP_OPTIONS_SET_REUSABLE)) {
++		(void)arm_force_fast_fault_with_flush_range(pn, VM_PROT_ALL, options, flush_range);
++		os_atomic_inc(&hosted_reusable_kept, relaxed);
+ 		return;
+ 	}
++#endif /* XNU_HOSTED */
+ 
+ 	if (arm_force_fast_fault_with_flush_range(pn, allow_mode, options, flush_range)) {
+ 		ppattr_pa_clear_bits(pa, (pp_attr_t)bits);
+--- a/osfmk/arm64/hosted/hosted_user.c	2026-12-01 10:49:59
++++ b/osfmk/arm64/hosted/hosted_user.c	2026-12-01 10:50:26
+@@ -1403,6 +1403,18 @@
+ 			kept_last = more[0];
+ 			fast_last[0] = fast[0];
+ 			fast_last[1] = fast[1];
++		}
++		{
++			/* 0118 (pmap.c): pages made reusable that kept their mappings (oneios-reusable-keep=1); nothing when none */
++			extern void hosted_pmap_reusable_stats(uint64_t out[1]);
++			static uint64_t reusable_last;
++			uint64_t reusable[1];
++			hosted_pmap_reusable_stats(reusable);
++			if (reusable[0] != reusable_last) {
++				printf("oneios-perf:   0118: reusable pages kept mapped %llu (oneios-reusable-keep=1: no host unmap, "
++				    "no refault)\n", reusable[0] - reusable_last);
++				reusable_last = reusable[0];
++			}
+ 		}
+ 		{
+ 			/* 0114 (bsd/dev/arm/systemcalls.c): oneios-cpu-diag's window lines, with it on only (the gate first) */

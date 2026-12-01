@@ -1,0 +1,117 @@
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+index d22b8b3..32fad14 100644
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -6743,6 +6743,101 @@ oneios_bluetoothd_env_add(struct image_params *imgp, int ptr_size)
+ }
+ #endif /* XNU_HOSTED */
+ 
++#if XNU_HOSTED
++/*
++ * OneiOS hosted (0115): libmalloc's deferred reclamation for chosen processes, by their environment. In a hosted kernel
++ * each page malloc gives back with madvise is a round trip to the host (the pmap flushes it page by page, and the next
++ * touch faults it in again): on an SM-S938B (2026-11-30) backboardd made about 58,000 madvise calls per 30 s at 65 us
++ * each, 3.8 s of a CPU, and 157,000 fills. libmalloc-812's xzone can instead queue freed pages in a ring the kernel
++ * reclaims in batches (osfmk/vm/vm_reclaim.c, vm_reclaim_enabled true), but on iOS it is off by default
++ * (XZM_DEFERRED_RECLAIM_ENABLED_DEFAULT), read only from MallocDeferredReclaim under the internal security policy
++ * (_COMM_PAGE_DEV_FIRM, which a DEVELOPMENT kernel with debug= sets, and MallocAllowInternalSecurity=1), and only for a
++ * process with Nano (MallocNanoZone=1, which XNU otherwise gives UIKit apps alone). The launchd jobs are on the sealed
++ * root, so, as 0087 does for bluetoothd, these three are added at each exec of a process that the boot-arg
++ * oneios-malloc-reclaim=NAME[,NAME...] names (the executable's last path component, exact); a variable the environment
++ * already has is kept. Empty or absent (the default): nothing is added. If the kernel refuses the ring, libmalloc says
++ * "xzm: failed to initialize deferred reclamation buffer" and frees as before. One line per exec of a named process:
++ *   oneios-malloc: /usr/libexec/backboardd gets libmalloc's deferred reclaim (3 of 3 variables added; oneios-malloc-reclaim)
++ */
++/*
++ * Whether path's last component is one of list's comma-separated names (exact). Pure: kernel/tests/host.sh builds it
++ * from this patch's own lines (kernel/patches/oneios-hosted/tests/test_malloc_reclaim.c).
++ */
++static int
++oneios_malloc_reclaim_wants(const char *list, const char *path)
++{
++	const char *name = path;
++	for (const char *s = path; *s != '\0'; s++) {
++		if (*s == '/') {
++			name = s + 1;
++		}
++	}
++	size_t length = strlen(name);
++	if (length == 0) {
++		return 0;
++	}
++	for (const char *s = list; *s != '\0';) {
++		const char *end = s;
++		while (*end != '\0' && *end != ',') {
++			end++;
++		}
++		if ((size_t)(end - s) == length && strncmp(s, name, length) == 0) {
++			return 1;
++		}
++		s = (*end == ',') ? end + 1 : end;
++	}
++	return 0;
++}
++
++static int
++oneios_malloc_reclaim_env_add(struct image_params *imgp, int ptr_size)
++{
++	static const char *const env[] = {"MallocNanoZone=1", "MallocAllowInternalSecurity=1", "MallocDeferredReclaim=1"};
++	char list[256];
++	const char *path;
++	int error, added = 0;
++
++	list[0] = '\0';
++	if (!PE_parse_boot_argn("oneios-malloc-reclaim", list, sizeof(list)) || list[0] == '\0') {
++		return 0;
++	}
++	path = imgp->ip_strings + strlen(EXECUTABLE_KEY);
++	if (!oneios_malloc_reclaim_wants(list, path)) {
++		return 0;
++	}
++	for (unsigned i = 0; i < sizeof(env) / sizeof(env[0]); i++) {
++		size_t key = 0;
++		int named = 0;
++		while (env[i][key] != '=') {
++			key++;
++		}
++		key++;
++		for (char *s = imgp->ip_endargv; s < imgp->ip_strendp; s += strlen(s) + 1) {
++			if (strncmp(s, env[i], key) == 0) {
++				named = 1;
++				break;
++			}
++		}
++		if (named) {
++			continue;
++		}
++		if ((error = exec_add_user_string(imgp, CAST_USER_ADDR_T(env[i]), UIO_SYSSPACE, TRUE)) != 0) {
++			printf("oneios-malloc: %s not added to %s's environment: %d\n", env[i], path, error);
++			return error;
++		}
++		if (imgp->ip_argspace < ptr_size) {
++			return E2BIG;
++		}
++		imgp->ip_argspace -= ptr_size;
++		imgp->ip_envc++;
++		added++;
++	}
++	printf("oneios-malloc: %s gets libmalloc's deferred reclaim (%d of 3 variables added; oneios-malloc-reclaim)\n",
++	    path, added);
++	return 0;
++}
++#endif /* XNU_HOSTED */
++
+ /*
+  * exec_extract_strings
+  *
+@@ -6947,6 +7042,10 @@ exec_extract_strings(struct image_params *imgp)
+ 	if (error) {
+ 		goto bad;
+ 	}
++	error = oneios_malloc_reclaim_env_add(imgp, new_ptr_size);
++	if (error) {
++		goto bad;
++	}
+ #endif
+ 
+ 	/* Save space for envv[] NULL terminator */

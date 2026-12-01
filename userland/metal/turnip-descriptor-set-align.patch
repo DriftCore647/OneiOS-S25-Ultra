@@ -1,0 +1,77 @@
+# Turnip: descriptor sets 64-byte aligned, also after vkResetDescriptorPool (Mesa cd38201d, 2026-11-19, ported).
+#
+# The bindless base address of a set must be 64-byte aligned; the hardware ignores its low 6 bits, so a misaligned set
+# is read from another place than the CPU wrote it. The pinned Turnip (mesa-droidvm cecc0e9) allocated sets with
+# alignment 1, from a heap 32 bytes larger than the pool's BO, and after a reset (util_vma_heap_init sets alloc_high)
+# from the top: misaligned sets, some ending past the BO. Upstream's fix: alignment 64, the heap the BO's size,
+# alloc_high off after every init. Here with the pin's own helpers (TU_POOL_HEAP_OFFSET now 64, a multiple of the
+# alignment). A shader reading the wrong descriptors samples the wrong texture or buffer: the S25 Ultra's icon glyphs
+# and glass clock digits with metal2vulkan-rt (docs/s25.md); the 624bab3 bridge did not show them.
+diff --git a/src/freedreno/vulkan/tu_descriptor_set.cc b/src/freedreno/vulkan/tu_descriptor_set.cc
+index bb6f5c6..7792019 100644
+--- a/src/freedreno/vulkan/tu_descriptor_set.cc
++++ b/src/freedreno/vulkan/tu_descriptor_set.cc
+@@ -655,12 +655,12 @@ tu_descriptor_set_create(struct tu_device *device,
+ 
+       if (!pool->host_memory_base) {
+          uint64_t pool_vma_offset =
+-            util_vma_heap_alloc(&pool->bo_heap, set->size, 1);
++            util_vma_heap_alloc(&pool->bo_heap, set->size, TU_DESCRIPTOR_SET_ALIGNMENT);
+          if (!pool_vma_offset)
+             return VK_ERROR_FRAGMENTED_POOL;
+ 
+          assert(pool_vma_offset >= TU_POOL_HEAP_OFFSET &&
+-                pool_vma_offset <= pool->size + TU_POOL_HEAP_OFFSET);
++                pool_vma_offset + set->size <= pool->size + TU_POOL_HEAP_OFFSET);
+          set->offset = pool_vma_offset - TU_POOL_HEAP_OFFSET;
+          current_offset = set->offset;
+       } else {
+@@ -801,8 +801,8 @@ tu_CreateDescriptorPool(VkDevice _device,
+       pool->host_memory_end = (uint8_t*)pool + size;
+    } else {
+       if (bo_size) {
+-         util_vma_heap_init(&pool->bo_heap, TU_POOL_HEAP_OFFSET,
+-                            bo_size + TU_POOL_HEAP_OFFSET);
++         /* The heap is the BO's size: its last set ends in the BO (Mesa cd38201d). */
++         util_vma_heap_init(&pool->bo_heap, TU_POOL_HEAP_OFFSET, bo_size);
+          pool->bo_heap.alloc_high = false;
+       }
+    }
+@@ -898,8 +898,11 @@ tu_ResetDescriptorPool(VkDevice _device,
+ 
+    if (!pool->host_memory_base && pool->size) {
+       util_vma_heap_finish(&pool->bo_heap);
+-      util_vma_heap_init(&pool->bo_heap, TU_POOL_HEAP_OFFSET,
+-                         pool->size + TU_POOL_HEAP_OFFSET);
++      /* As at the pool's creation: the BO's size and from the bottom. util_vma_heap_init sets alloc_high, and from
++       * the top after a reset the sets came out misaligned (Mesa cd38201d).
++       */
++      util_vma_heap_init(&pool->bo_heap, TU_POOL_HEAP_OFFSET, pool->size);
++      pool->bo_heap.alloc_high = false;
+    }
+ 
+    pool->entry_count = 0;
+diff --git a/src/freedreno/vulkan/tu_descriptor_set.h b/src/freedreno/vulkan/tu_descriptor_set.h
+index 3275186..bcd390b 100644
+--- a/src/freedreno/vulkan/tu_descriptor_set.h
++++ b/src/freedreno/vulkan/tu_descriptor_set.h
+@@ -28,11 +28,15 @@
+  */
+ #define MAX_SET_SIZE ((1 << 28) * 4)
+ 
+-/* The vma heap reserves 0 to mean NULL; we have to offset by some amount to
+- * ensure we can allocate the entire BO without hitting zero. The actual
+- * amount doesn't matter.
++/* The bindless base address of a descriptor set must be 64-byte aligned: the hardware does not use the low 6 bits,
++ * so a misaligned set is read from another place than the CPU wrote it (Mesa cd38201d, ported for OneiOS).
+  */
+-#define TU_POOL_HEAP_OFFSET 32
++#define TU_DESCRIPTOR_SET_ALIGNMENT 64
++
++/* The vma heap reserves 0 to mean NULL, so heap offsets start at TU_POOL_HEAP_OFFSET. It is a multiple of
++ * TU_DESCRIPTOR_SET_ALIGNMENT, so an aligned heap offset is an aligned BO offset.
++ */
++#define TU_POOL_HEAP_OFFSET TU_DESCRIPTOR_SET_ALIGNMENT
+ 
+ struct tu_descriptor_set_binding_layout
+ {

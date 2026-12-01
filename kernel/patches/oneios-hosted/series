@@ -628,6 +628,27 @@
 # (kernel/tests/host.sh checks the call sites). Applies after 0113 (systemcalls.c is 0034's, hosted_user.c 0101's).
 # README.md, "0114". Not booted.
 0114-cpu-madvise-mach-diag.patch
+# 0115 (2026-11-30, S25 Ultra): libmalloc's deferred reclamation for the processes oneios-malloc-reclaim=NAME[,NAME...]
+# names (empty, the default: nothing). At their exec, after 0087's bluetoothd variable, the environment gets
+# MallocNanoZone=1, MallocAllowInternalSecurity=1 and MallocDeferredReclaim=1 (each unless already set): libmalloc-812's
+# xzone then queues freed pages in a ring the kernel reclaims in batches instead of an madvise per free (backboardd:
+# about 58,000 madvise calls per 30 s at 65 us on the S25 Ultra). README.md, "0115". Not booted.
+0115-malloc-deferred-reclaim.patch
+# 0116 (2026-11-30, S25 Ultra): oneios-disable-jobs-add=LABEL[,...] adds labels to 0053's disable list (the default,
+# 0096's or an explicit oneios-disable-jobs=) instead of replacing it: the default is 0.6 KiB, too long to repeat in a
+# boot-arg. README.md, "0116". Not booted.
+0116-disable-jobs-add.patch
+# 0117 (2026-11-30, S25 Ultra): the service manager of the boot addon. When the Data seed has no
+# /private/var/oneios/bin/oneios-init (every image made on the phone so far), the launch policy starts the one the boot
+# addon wrote to /private/var/ngpu/oneios/bin (oneios-tool ios addon --oneios; userland/appinst/build.sh), with
+# /private/var/ngpu/oneios as its root, so appinst's services run without a new seed (which would start the store over).
+# The seed's stays first. README.md, "0117". Not booted.
+0117-service-manager-boot-addon.patch
+# 0118 (2026-12-01, S25 Ultra): oneios-reusable-keep=1 (default 0): a page made reusable (MADV_FREE_REUSABLE) keeps its
+# mappings and its referenced/modified bits; the ledgers and the reusable attribute change as before. 0114's count on
+# the phone (0.1.54-s25u.4): MADV_FREE_REUSABLE was 98 % of all madvise (55,000-266,000 per 30 s, one 16 KiB page each),
+# each one a host unmap and a refault at the next touch. README.md, "0118". Not booted.
+0118-reusable-keep-mapped.patch
 # fix-mia3-lsd-backboardd (2026-12-01): which performance-control classes DroidVMCpufreq puts on the P cluster.
 # DroidVMCpufreq gives every thread group the E cluster and only realtime, UI and above-UI threads P (0x188); 0085's
 # E -> P edges move a thread only when E is loaded. On the Xiaomi Mi A3 the E vCPUs are the four Cortex-A53 (capacity
@@ -636,5 +657,5 @@
 # idle. oneios-cpufreq-classes=MASK (bit N: perfcontrol class N; xnuhost adds 0x3c8 for host-device=xiaomi-mi-a3 only)
 # replaces the mask in oneios_board_late_start before droidvm_cpufreq_attach; realtime stays in it. Without the boot
 # argument nothing changes (the S24 Ultra's boot arguments do not carry it). `oneios-cpufreq:` line. README.md,
-# "0115". Not booted.
-0115-cpufreq-classes.patch
+# "0115 (cpufreq classes; 0119 in this branch, whose 0115 is the deferred reclaim)". Not booted.
+0119-cpufreq-classes.patch

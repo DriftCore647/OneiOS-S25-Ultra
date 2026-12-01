@@ -4,8 +4,9 @@
 
 #[allow(clippy::module_inception)] // one C file, one module: net/net.c
 pub mod net;
+pub mod kind; // what a guest frame is, for the bridge's `net: 60 s:` counters
 
-pub use net::{dhcp_reply, Net, NetBackend, NetConfig, NetOpen, RxFn, FRAME_MAX};
+pub use net::{dhcp_reply, on_minute, set_dns_gateway, Net, NetBackend, NetConfig, NetOpen, RxFn, FRAME_MAX};
 
 #[cfg(test)]
 pub(crate) mod test_net; // tests/test_bridges.c's test_net

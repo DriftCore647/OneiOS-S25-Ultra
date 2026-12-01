@@ -916,7 +916,11 @@ unsafe extern "C" fn xs_handler(signo: i32, info: *mut KSiginfo, uc: *mut KUcont
         if signo == SIGSYS && (*tp).booted != 0 {
             let num = (*config).timebase_num as u64;
             let den = (*config).timebase_den as u64;
-            let x16 = if (*config).non_pac_emu != 0 { (*mc).regs[16] as i32 as i64 } else { (*mc).regs[16] as i64 };
+            // The trap number as XNU's sleh reads it, `(int)x16`: libsystem_kernel loads it with `movn w16, #2` (-3)
+            // and `movn w16, #3` (-4) (iOS 27.0.1's dyld cache: no `movn x16` before an svc #0x80), so x16 is
+            // 0x00000000fffffffd, never -3 as 64 bits. Compared as 64 bits (before 2026-11-30) this path never ran:
+            // every mach_absolute_time went to the vCPU, 1.1-1.4 million in 30 s on the S25 Ultra (0.1.53-s25u.22).
+            let x16 = (*mc).regs[16] as u32 as i32 as i64;
             if num != den
                 && den != 0
                 && (x16 == -3 || x16 == -4)

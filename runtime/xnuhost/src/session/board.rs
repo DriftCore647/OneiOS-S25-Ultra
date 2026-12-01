@@ -929,14 +929,18 @@ impl Session {
         let policies = sidecar(&config.kernel, "vroot", 128 << 20);
         // Apple's trust caches of the set (IM4P) and the owner module, as the sidecar the kernel takes, unless one is
         // shipped.
-        let extra = addon.as_ref().map_or(&[][..], |a| a.cdhashes.as_slice());
+        // The runtime add-on's CDHashes, then the apps appinst installed in the guest (trustinbox.rs: their ad-hoc
+        // re-signed binaries run once they are in the owner module).
+        let mut trusted: Vec<[u8; 20]> = addon.as_ref().map_or_else(Vec::new, |a| a.cdhashes.clone());
+        trusted.extend(crate::trustinbox::gather(&config.runtime, &config.data, &config.session));
+        let extra = trusted.as_slice();
         if let Some(existing) = trust.take() {
             if !extra.is_empty() {
                 let blob = crate::imageset::trustcaches_sidecar_trusting(&existing, extra).map_err(|e| {
                     loge!("trust caches of {}: {}", config.kernel, e);
                     BootFailed
                 })?;
-                logi!("trust caches: added {} runtime add-on CDHashes to the kernel sidecar", extra.len());
+                logi!("trust caches: added {} CDHashes (the runtime add-on and appinst's apps) to the kernel sidecar", extra.len());
                 trust = Some(blob);
             } else {
                 trust = Some(existing);

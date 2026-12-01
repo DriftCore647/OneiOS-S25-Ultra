@@ -26,7 +26,7 @@ use std::path::PathBuf;
 use std::sync::{Condvar, Mutex, MutexGuard};
 
 /// A locked buffer of the layer: `stride` pixels a row, `format` the buffer's (AHARDWAREBUFFER_FORMAT_*). `key` tells
-/// the buffers apart for xhd::buffers (the window's: the address it is mapped at; the write-only ones: their slot).
+/// the buffers apart for xhd::buffers (the write-only ones: their slot; zero: no stable identity).
 pub struct Locked {
     pub width: i32,
     pub height: i32,
@@ -34,6 +34,13 @@ pub struct Locked {
     pub format: i32,
     pub bits: *mut u8,
     pub key: usize,
+}
+
+impl Locked {
+    pub fn window(width: i32, height: i32, stride: i32, format: i32, bits: *mut u8) -> Self {
+        // ANativeWindow exposes a CPU mapping, whose address can be reused for different contents.
+        Self { width, height, stride, format, bits, key: 0 }
+    }
 }
 
 /// What the run loop needs of the layer (jni.rs: the NDK's ANativeWindow on the layer's Surface). Only the poster's

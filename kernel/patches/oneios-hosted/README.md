@@ -2753,6 +2753,70 @@ report only tries the gate: a disk whose gate is held (a late flush sleeps up to
 whose seconds are then the time since its last line, so the report thread never waits for a disk. The GPU archive
 calls `oneios_disk_report` through a weak symbol. Built (`HOSTED_OUT=prb`); **not booted.**
 
+## 0115-malloc-deferred-reclaim.patch (2026-11-30)
+
+**Why.** In the hosted kernel every page that malloc gives back with `madvise` is a round trip to the host: the pmap
+flushes it page by page (see "madvise (item 3 of the plan): not batched" above), and the next touch faults it in again.
+On an SM-S938B (runtime `0.1.53-s25u.9`, 2026-11-30 08:03) backboardd's `oneios-top` lines showed per 30 s about 58,000
+calls of BSD 75 (`madvise`) at 65 us each (3.8 s of a CPU), 157,000 fills and 159,000 own unmaps, with backboardd at
+about 133 % of a CPU and its flush-to-next-submission at 33-117 ms (p95).
+
+**What libmalloc can do** (read in `libmalloc-812.100.31`): xzone malloc can queue freed spans in a deferred
+reclamation ring that the kernel empties in batches (`mach_vm_reclaim_ring_allocate`, `osfmk/vm/vm_reclaim.c`, compiled
+for iPhoneOS in `VM_BASE`, `vm_reclaim_enabled` true). On iOS it is off: `XZM_DEFERRED_RECLAIM_ENABLED_DEFAULT` is false
+for `MALLOC_TARGET_IOS`; `MallocDeferredReclaim` is read only through `_xzm_development_only_getenv`, i.e. under the
+internal security policy (`_COMM_PAGE_DEV_FIRM`, which `PE_i_can_has_debugger` sets on this DEVELOPMENT kernel booted
+with `debug=0x14e`, and `MallocAllowInternalSecurity=1`); and on iOS deferral needs Nano (`if (!nano_config)` turns
+it off), which XNU gives only to a spawn with `_POSIX_SPAWN_NANO_ALLOCATOR` (UIKit apps) unless the environment says
+`MallocNanoZone=1`. Under the internal policy two iOS poster processes (AegirPoster, CollectionsPoster) would take
+their allocator from feature flags, so the variables go only to the processes named, not to every process.
+
+**What.** As 0087 does for bluetoothd, at each exec whose executable's last path component is named in the boot-arg
+`oneios-malloc-reclaim=NAME[,NAME...]` (exact match; `oneios_malloc_reclaim_wants`), `exec_extract_strings` adds
+`MallocNanoZone=1`, `MallocAllowInternalSecurity=1` and `MallocDeferredReclaim=1`, each unless the environment already
+names it. Absent or empty (the default): nothing is added. One console line per such exec:
+
+```text
+oneios-malloc: /usr/libexec/backboardd gets libmalloc's deferred reclaim (3 of 3 variables added; oneios-malloc-reclaim)
+```
+
+If the kernel refuses the ring, libmalloc logs `xzm: failed to initialize deferred reclamation buffer` and frees as
+before. The runtime's S25 Ultra host row sets `boot-args-add=oneios-malloc-reclaim=backboardd,SpringBoard`.
+
+**Tested:** `kernel/tests/host.sh` builds `oneios_malloc_reclaim_wants` from the patch's lines with
+`tests/test_malloc_reclaim.c` (15 cases: exact last component, list positions, prefixes, suffixes, directories, case,
+empty names). The patch was made on xnu-12377.121.6's `kern_exec.c` with 0087's hunks applied. **Not booted.** Watch on
+the phone: the line above for backboardd and SpringBoard; no `xzm: failed to initialize deferred reclamation buffer`;
+in `oneios-top: backboardd` far fewer `calls 75` and fills; `frame:` intervals.
+
+## 0116-disable-jobs-add.patch (2026-11-30)
+
+**Why.** `oneios-disable-jobs=` replaces 0053's disable list, whose default (the loops and the telemetry group) is about
+0.6 KiB: a phone's host row cannot repeat it beside the other boot-args (1024 bytes in all), so it could not turn off
+a job of its own without turning the default's back on. **What.** `oneios-disable-jobs-add=LABEL[,LABEL...]` (512
+bytes) is appended to whichever list 0053 took (the default, 0096's loops-only one, or an explicit
+`oneios-disable-jobs=`); `-` or an empty list takes the added labels alone; empty names are skipped; a label that would
+not fit whole is left out with the rest (`oneios_jobs_list_add`). One line: `oneios-jobs: oneios-disable-jobs-add: N
+labels added to the disable list (...)`, then 0053's usual `oneios-jobs: LABEL: disabled in disabled.plist` lines.
+The S25 Ultra's host row adds mediaanalysisd (and its service), intelligenceflowd and PerfPowerServices.
+**Tested:** `kernel/tests/host.sh` builds `oneios_jobs_list_add` from the patch with `tests/test_jobs_add.c` (7 cases).
+Made on the hosted tree with 0001-0115 applied. **Not booted.**
+
+## 0117-service-manager-boot-addon.patch (2026-11-30)
+
+**Why.** 0004's launch policy starts the service manager `/private/var/oneios/bin/oneios-init` only from the Data seed.
+Every image made on the phone so far has none (the S25 Ultra's boots of 2026-11-30: `OneiOS launch policy: no
+/private/var/oneios/bin/oneios-init in this seed: no service manager`), so no service of ours ran, and a seed with the
+helpers would start the Data store over (iOS's data lost). appinst (the `.ipa` installer, `userland/appinst`) needs
+two services. **What.** The boot addon (kernel.kc.gpuaddon, which 0031 writes into `/private/var/ngpu` at each boot,
+before the launch policy, with its CDHashes in the owner trust module) may carry `oneios/`: `oneios-tool ios addon
+--oneios DIR` (userland/appinst/build.sh's `oneios/`: `bin/oneios-init`, `bin/appinst`, `services.d/`, `enabled/`).
+When the seed has no oneios-init and the addon has one, the launch policy starts
+`/private/var/ngpu/oneios/bin/oneios-init /private/var/ngpu/oneios` (oneios-init takes its root as its first argument)
+and adopts its bootstrap port as before. The seed's stays first (`oneios_service_manager_pick`). The line now says
+which: `OneiOS launch policy: service manager: status 0, pid N (the boot addon's, /private/var/ngpu/oneios)`.
+**Tested:** `kernel/tests/host.sh` builds `oneios_service_manager_pick` from the patch with
+`tests/test_service_addon.c` (4 cases). Made on the hosted tree with 0001-0116 applied. **Not booted.**
 ## storage/OneiOSHostedStorage.cpp + OneiOSHostedDisk.cpp: APFS / `IOBSD` AB-BA deadlock fix (2026-11-30)
 
 `OneiOSHostedDisk`'s personality had no `IOResourceMatch`, so `AppleAPFSContainer::start` could finish `nx_mount`,
@@ -2771,3 +2835,28 @@ Fix:
 
 Host-tested (`kernel/tests/host.sh`, `.github/scripts/check-invariants.sh`), built and prelinked for `24B156`
 (`HOSTED_OUT=laurel272-apfsfix`); **not booted** here.
+
+## 0118-reusable-keep-mapped.patch (2026-12-01, S25 Ultra)
+
+The fault: 0114's count on the SM-S938B (`0.1.54-s25u.4`, `oneios-cpu-diag=1`): `oneios-cpu-diag: madvise by advice:
+... 7: 81930 ...`, 55,000-266,000 `MADV_FREE_REUSABLE` (7) per 30 s, 98 % of all madvise, about 20 KiB each (libmalloc
+giving back one 16 KiB page), from every process (SpringBoard, launchd, lsd, chronod, cfprefsd, runningboardd, logd,
+backboardd ...); backboardd's madvise took 58-85 us each. `MADV_ZERO` (11) was a few hundred. XNU makes a page
+reusable by clearing its referenced and modified bits (`vm_object.c` deactivate, `PMAP_OPTIONS_SET_REUSABLE`): the arm
+pmap arms a fast fault, which in the hosted pmap is a host unmap of the page (0101's `refmod` flushes), and the next
+touch a fill or a full fault.
+
+What the patch changes (`XNU_HOSTED`; `oneios-reusable-keep=1`, a `TUNABLE`, default 0): in
+`phys_attribute_clear_with_flush_range`, a clear with `PMAP_OPTIONS_SET_REUSABLE` calls
+`arm_force_fast_fault_with_flush_range` with `VM_PROT_ALL` (the ledgers `reusable`, `internal`, `phys_footprint` and the
+page's reusable attribute change as before; no PTE changes, so no flush) and does not clear the cached bits. Why it is
+safe: the modified bit stays set, so `vm_pageout`'s `pmap_disconnect` reports the page modified and a reusable page is
+compressed, never discarded as clean; a write after the madvise needs no fault to be kept. What it costs: reusable
+pages are not freed for nothing under pressure (compressed instead), and one written again stays counted as reusable
+until `MADV_FREE_REUSE` or its unmap (its write takes no `CLEAR_REUSABLE` fault): the task's footprint reads low by
+those pages. Gate first: the tunable is tested before anything of the call. Line, each `oneios-perf` period with any:
+`oneios-perf:   0118: reusable pages kept mapped N (oneios-reusable-keep=1: no host unmap, no refault)`.
+
+Tested: `git apply --check` after 0117 on the s25u tree; `kernel/tests/host.sh` (22 of 22);
+`.github/scripts/check-invariants.sh`; built (`HOSTED_OUT=s25u`). **Not booted.** Proof on the phone: the `0118:` line
+near the old madvise count, 0101's `refmod` flushes and the `fills` far fewer, backboardd's madvise mean under 20 us.
