@@ -173,3 +173,12 @@ the owner. The `/track` skill (`.claude/skills/track/SKILL.md`) has the commands
   run. No email address, no personal detail, no Apple file in anything sent to the tracker.
 - Not signed in on this machine (`whoami` gives 401): skip the update and tell the owner to run `/track` once.
 - A contributor who ports a phone (CONTRIBUTING.md "Add a device") is pointed at `/track` for their own fork and phone.
+
+## iOSOnAnd tracker: this fork (Galaxy S25 Ultra)
+
+This port is at https://hackios.appaiproxy.com/device/s25-ultra (repo DriftCore647/OneiOS-S25-Ultra, phone s25-ultra).
+Follow the `iosonand-tracker` skill (`.claude/skills/iosonand-tracker/SKILL.md`; latest at https://hackios.appaiproxy.com/SKILL.md):
+- keep `cli.mjs` outside the repo (`~/.local/share/iosonand/cli.mjs`) and read/verify its sha256 before running;
+- ask the user once how tracker updates and release posts should go (`auto`, `ask`, `off` in `~/.config/iosonand/agent-prefs.json`) and update after a phone boot or release as they chose;
+- always ask and show the file and caption before uploading any image or video (`--photo`, `media-upload`, `update` with files), even when updates are set to `auto`;
+- never include personal data, vendor files or keys, and only claim what a log, capture or pushed doc shows.
